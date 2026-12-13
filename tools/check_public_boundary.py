@@ -49,10 +49,15 @@ FORBIDDEN: dict[str, re.Pattern] = {
     "cookie file reference": _pattern([r"cookies", r"?\.json"], re.IGNORECASE),
     "session driven job flag": _pattern([r"--site", r"-session\b"]),
     "private runtime module": _pattern(
-        [r"\bnmd_runtime\b|\bacquisition_cache\b|\bcn_news_status\b"]
+        [
+            r"\bnmd_",
+            r"runtime\b|\bacquisition_",
+            r"cache\b|\bcn_news_",
+            r"status\b",
+        ]
     ),
     "private provider script": _pattern(
-        [r"\bopenalice\w*\b|\bsec_filing\b"], re.IGNORECASE
+        [r"\bopenali", r"ce\w*\b|\bsec_", r"filing\b"], re.IGNORECASE
     ),
     "secret assignment": _pattern(
         [
