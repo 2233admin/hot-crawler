@@ -1,0 +1,23 @@
+# 本地数据与缓存
+data/
+*.parquet
+*.tmp
+# 板级写入锁是运行时文件
+rows.lock
+# 本机的私有标识清单，不进公开仓
+boundary-values.local.json
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+build/
+dist/
+*.egg-info/
+.ruff_cache/
+
+# 编辑器与系统
+.idea/
+.vscode/
+.DS_Store

@@ -1,0 +1,30 @@
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14"]
+build-backend = "uv_build"
+
+[project]
+name = "hot-crawler"
+version = "0.1.0"
+description = "Declarative hot-news crawler: OpenCLI jobs in one file, one Parquet row store"
+readme = "README.md"
+requires-python = ">=3.13"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+dependencies = ["pyarrow==26.0.1"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.3"]
+
+[project.scripts]
+hot-crawler = "hot_crawler.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8.3"]
+
+[tool.uv.build-backend]
+source-include = ["crawlers.json", "docs/**", "tests/**", "tools/**", "examples/**"]
+# The package carries its own copy of the job definitions so a wheel install
+# has something to run. tools/sync_job_config.py keeps the two identical.
+module-root = "src"
+module-name = "hot_crawler"
+wheel-exclude = ["boundary-values.local.json"]

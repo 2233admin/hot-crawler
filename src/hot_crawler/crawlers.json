@@ -1,0 +1,234 @@
+{
+  "jobs": [
+    {
+      "id": "eastmoney-kuaixun",
+      "argv": ["eastmoney", "kuaixun", "--column", "102", "--limit", "50"],
+      "board": "cn-eastmoney-kuaixun",
+      "records": "data",
+      "fields": {
+        "title": "title",
+        "text": "summary",
+        "date": "time",
+        "uid": "code"
+      },
+      "key": "title",
+      "date": "source",
+      "market": "china"
+    },
+    {
+      "id": "sinafinance-news",
+      "argv": ["sinafinance", "news", "--limit", "50"],
+      "board": "cn-sina-finance-roll",
+      "records": "data",
+      "fields": {
+        "title": "content",
+        "text": "content",
+        "date": "time",
+        "uid": "id",
+        "url": "url"
+      },
+      "key": "id",
+      "date": "source",
+      "market": "china"
+    },
+    {
+      "id": "eastmoney-announcement",
+      "argv": ["eastmoney", "announcement", "--market", "SHA,SZA", "--limit", "50"],
+      "board": "cn-eastmoney-announcement",
+      "records": "data",
+      "fields": {
+        "title": "title",
+        "text": "title",
+        "url": "url",
+        "date": "time"
+      },
+      "key": "url",
+      "date": "source",
+      "market": "china"
+    },
+    {
+      "id": "eastmoney-holders",
+      "argv": ["eastmoney", "holders", "{keyword}", "--limit", "10"],
+      "board": "cn-eastmoney-holders",
+      "records": "data",
+      "fields": {
+        "title": "name",
+        "text": "name",
+        "date": "reportDate",
+        "hold_num": "holdNum",
+        "ratio": "floatRatio",
+        "change": "change"
+      },
+      "key": ["rank"],
+      "date": "source",
+      "timeout": 120,
+      "keywords": [
+        "600000",
+        "600016",
+        "600028",
+        "600036",
+        "600050",
+        "600585",
+        "600837",
+        "600941",
+        "600999",
+        "601009",
+        "601012",
+        "601088",
+        "601166",
+        "601169",
+        "601186",
+        "601211",
+        "601288",
+        "601318",
+        "601328",
+        "601336",
+        "601377",
+        "601390",
+        "601398",
+        "601601",
+        "601628",
+        "601658",
+        "601668",
+        "601728",
+        "601788",
+        "601818",
+        "601857",
+        "601939",
+        "601988",
+        "601995",
+        "601998",
+        "002142",
+        "000001",
+        "000166",
+        "000858",
+        "300750",
+        "600276",
+        "600519",
+        "600900",
+        "600958",
+        "601066"
+      ],
+      "market": "china"
+    },
+    {
+      "id": "eastmoney-us-kline",
+      "argv": [
+        "eastmoney",
+        "kline",
+        "{keyword}",
+        "--period",
+        "day",
+        "--adjust",
+        "backward",
+        "--limit",
+        "500"
+      ],
+      "board": "cn-eastmoney-us-kline",
+      "records": "data",
+      "fields": {
+        "title": "date",
+        "text": "date",
+        "date": "date",
+        "close": "close",
+        "volume": "volume"
+      },
+      "key": "date",
+      "date": "source",
+      "timeout": 120,
+      "keywords": ["AAPL", "NVDA", "MSFT", "TSLA"],
+      "kind": "market",
+      "market": "global"
+    },
+    {
+      "id": "eastmoney-longhu",
+      "argv": ["eastmoney", "longhu", "--limit", "100"],
+      "board": "cn-eastmoney-longhu",
+      "records": "data",
+      "fields": {
+        "title": "name",
+        "text": "reason",
+        "date": "tradeDate"
+      },
+      "key": ["code", "reason"],
+      "date": "source",
+      "timeout": 120,
+      "market": "china"
+    },
+    {
+      "id": "eastmoney-money-flow",
+      "argv": ["eastmoney", "money-flow", "--range", "today", "--limit", "50"],
+      "board": "cn-eastmoney-money-flow",
+      "records": "data",
+      "fields": {
+        "title": "name",
+        "text": "name"
+      },
+      "key": "code",
+      "date": "now",
+      "timeout": 120,
+      "market": "china"
+    },
+    {
+      "id": "eastmoney-northbound",
+      "argv": ["eastmoney", "northbound", "--direction", "north", "--limit", "20"],
+      "board": "cn-eastmoney-northbound",
+      "records": "data",
+      "fields": {
+        "title": "time",
+        "text": "time"
+      },
+      "key": "time",
+      "date": "now",
+      "timeout": 120,
+      "market": "global"
+    },
+    {
+      "id": "sinafinance-rolling",
+      "argv": ["sinafinance", "rolling-news"],
+      "board": "cn-sina-rolling",
+      "records": "data",
+      "fields": {
+        "title": "title",
+        "text": "title",
+        "url": "url",
+        "date": "date"
+      },
+      "key": "url",
+      "date": "source",
+      "timeout": 120,
+      "date_in_url": true,
+      "market": "china"
+    },
+    {
+      "id": "toutiao-hot",
+      "argv": ["toutiao", "hot", "--limit", "50"],
+      "board": "cn-toutiao-hot",
+      "records": "data",
+      "fields": {
+        "title": "title",
+        "text": "title",
+        "url": "url"
+      },
+      "key": "url",
+      "date": "now",
+      "timeout": 120,
+      "market": "unscoped"
+    },
+    {
+      "id": "ths-hot-rank",
+      "argv": ["ths", "hot-rank", "--limit", "50"],
+      "board": "cn-ths-hot-rank",
+      "records": "data",
+      "fields": {
+        "title": "name",
+        "text": "name",
+        "url": "url"
+      },
+      "key": "code",
+      "date": "now",
+      "timeout": 120,
+      "market": "china"
+    }
+  ]
+}

@@ -1,0 +1,123 @@
+"""Job definitions: the crawler contract lives in a JSON file.
+
+A job is one OpenCLI invocation plus a field map that turns its JSON records
+into rows. The file is parsed into `Job` values at the boundary, so everything
+downstream works with validated fields instead of raw dictionaries.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Literal
+
+JobKind = Literal["market", "post", "snapshot"]
+Market = Literal["china", "global", "unscoped"]
+
+JOB_KINDS: tuple[str, ...] = ("market", "post", "snapshot")
+MARKETS: tuple[str, ...] = ("china", "global", "unscoped")
+DATE_POLICIES: tuple[str, ...] = ("now", "source")
+DEFAULT_TIMEOUT = 180
+
+
+class JobConfigError(ValueError):
+    """The job file cannot be used as written."""
+
+
+@dataclass(frozen=True)
+class Job:
+    """One OpenCLI command and how its records become rows."""
+
+    id: str
+    argv: list[str]
+    board: str
+    records: str = "data"
+    fields: dict = field(default_factory=dict)
+    key: str | list[str] = "title"
+    date: str = "now"
+    timeout: int = DEFAULT_TIMEOUT
+    keywords: list[str] = field(default_factory=list)
+    date_in_url: bool = False
+    kind: JobKind = "snapshot"
+    market: Market = "unscoped"
+
+    def __post_init__(self) -> None:
+        if not self.id:
+            raise JobConfigError("job id must not be empty")
+        if not self.board:
+            raise JobConfigError(f"{self.id}: board must not be empty")
+        if not self.argv or not all(isinstance(part, str) for part in self.argv):
+            raise JobConfigError(f"{self.id}: argv must be a non-empty list of strings")
+        if self.kind not in JOB_KINDS:
+            raise JobConfigError(f"{self.id}: unknown kind {self.kind!r}; use one of {JOB_KINDS}")
+        if self.market not in MARKETS:
+            raise JobConfigError(f"{self.id}: unknown market {self.market!r}; use one of {MARKETS}")
+        if self.date not in DATE_POLICIES:
+            raise JobConfigError(f"{self.id}: unknown date policy {self.date!r}; use one of {DATE_POLICIES}")
+        if not isinstance(self.timeout, int) or self.timeout <= 0:
+            raise JobConfigError(f"{self.id}: timeout must be a positive integer")
+        if not isinstance(self.key, str) and not (
+            isinstance(self.key, list) and self.key and all(isinstance(part, str) for part in self.key)
+        ):
+            raise JobConfigError(f"{self.id}: key must be a field name or a non-empty list of field names")
+
+    @property
+    def uses_keywords(self) -> bool:
+        return bool(self.keywords)
+
+
+def _job_from_mapping(item: dict, index: int) -> Job:
+    if not isinstance(item, dict):
+        raise JobConfigError(f"job #{index}: expected an object")
+    identifier = item.get("id")
+    if not isinstance(identifier, str):
+        raise JobConfigError(f"job #{index}: id must be a string")
+    try:
+        return Job(
+            id=identifier,
+            argv=list(item["argv"]),
+            board=item["board"],
+            records=item.get("records", "data"),
+            fields=dict(item.get("fields", {})),
+            key=item.get("key", "title"),
+            date=item.get("date", "now"),
+            timeout=int(item.get("timeout") or DEFAULT_TIMEOUT),
+            keywords=list(item.get("keywords") or []),
+            date_in_url=bool(item.get("date_in_url", False)),
+            kind=item.get("kind", "snapshot"),
+            market=item.get("market", "unscoped"),
+        )
+    except KeyError as exc:
+        raise JobConfigError(f"{identifier}: missing required field {exc.args[0]!r}") from exc
+    except (TypeError, ValueError) as exc:
+        raise JobConfigError(f"{identifier}: {exc}") from exc
+
+
+def load_jobs(path: Path) -> list[Job]:
+    """Read and validate the job definitions."""
+    if not path.exists():
+        return []
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict) or not isinstance(payload.get("jobs", []), list):
+        raise JobConfigError(f"{path}: expected an object with a 'jobs' list")
+    return [_job_from_mapping(item, index) for index, item in enumerate(payload["jobs"])]
+
+
+def write_jobs(jobs: list[Job], path: Path) -> None:
+    """Write the job definitions back."""
+    payload = {
+        "jobs": [
+            {
+                key: value
+                for key, value in asdict(job).items()
+                if value not in (None, [], {}, "")
+                or key in {"id", "argv", "board"}
+            }
+            for job in jobs
+        ]
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(path)

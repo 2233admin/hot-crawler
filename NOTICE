@@ -1,0 +1,16 @@
+hot-crawler
+
+Original software in this distribution is licensed under the Apache License,
+Version 2.0. This license does not grant rights in third-party news, filings,
+market observations, data services or brands. No upstream dataset, credentials
+or provider scripts are distributed.
+
+The two OpenCLI site adapters under `opencli-adapters/` are modified copies of
+`@jackwener/opencli` 2.0.2 files, which carry the same Apache License, Version
+2.0. The modifications are noted at the top of each file. Their upstream
+license text is kept at `opencli-adapters/LICENSE`.
+
+OpenCLI itself is a separate project (`@jackwener/opencli`) and is not
+bundled; install it from npm and read its own license and terms. The sites
+this crawler reads decide whether their content may be fetched, stored or
+redistributed; an open source license does not decide that for them.
