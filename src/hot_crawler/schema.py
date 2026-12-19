@@ -41,5 +41,11 @@ HOT_SCHEMA = pa.schema(
         ("change", pa.string()),
         ("kind", pa.string()),
         ("source_at", pa.string()),
+        # Public-dataset boards (datasets.py); OpenCLI jobs leave these null.
+        ("total_tokens", pa.int64()),
+        ("input_price", pa.float64()),
+        ("output_price", pa.float64()),
+        ("cached_price", pa.float64()),
+        ("context_window", pa.int64()),
     ]
 )
