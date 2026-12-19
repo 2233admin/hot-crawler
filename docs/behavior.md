@@ -74,6 +74,15 @@
 
 看板只读。它列出作业、板汇总和最近记录，不触发抓取。`POST` 返回 405。它只监听 `127.0.0.1`。
 
+## 公开数据集板
+
+两个板不经 OpenCLI，由 `datasets.py` 直接发 HTTP 请求，写进同一个 store，同样按行 `code` 合并：
+
+- `hot-crawler fetch-tokens [--days N | --start YYYY-MM-DD --end YYYY-MM-DD]` 抓 OpenRouter `rankings-daily`：每日按 token 量排前 50 的模型加一行 `other`，本工具按厂商（`model_permaslug` 第一段）聚合为一行/厂商/日，量为 `prompt_tokens + completion_tokens`。接口需要环境变量 `OPENROUTER_API_KEY`（任意有效 key）；缺失时命令以退出码 2 报错，不写板。跨厂商 tokenizer 不同，token 量不可直接比；`other` 是尾部全部模型的合计，只给量级。
+- `hot-crawler fetch-prices` 下载 Hugging Face `modelpricewatch/llm-token-price-history` 的 `price_history.csv` 全量每日快照（无需 key），落 `llm-prices` 板：每行一个模型一天的输入/输出/缓存价（美元/百万 token）与上下文长度。数据集为 CC BY 4.0，每行 `source` 列带归属串；相邻快照差分即降价/涨价事件。
+
+这两块的新列（`total_tokens`、`input_price`、`output_price`、`cached_price`、`context_window`）只追加在 `schema.py` 末尾，OpenCLI 作业的行在新列为 `null`，旧 Parquet 文件读出同样为 `null`。
+
 ## 离线复验
 
 `python -m pytest tests -q`。测试替换外部传输，实际执行 CLI、环回 HTTP、两个独立进程和临时 Parquet，不联网也不需要装 OpenCLI。

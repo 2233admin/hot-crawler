@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 from .dashboard import Dashboard, serve
+from . import datasets
 from .jobs import Job, JobConfigError, load_jobs, write_jobs
 from .render import (
     render_boards,
@@ -22,7 +23,7 @@ from .render import (
     render_rows,
 )
 from .runner import Runner
-from .store import board_summary, load_rows
+from .store import board_summary, load_rows, save_rows
 from .transport import OpenCliRunner
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -96,6 +97,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     write = add("write-config", "rewrite the job file from a normalized load")
     write.add_argument("--dry-run", action="store_true")
+    tokens = add("fetch-tokens", "fetch OpenRouter daily token rankings by vendor")
+    tokens.add_argument("--days", type=int, default=30)
+    tokens.add_argument("--start", default="")
+    tokens.add_argument("--end", default="")
+
+    add("fetch-prices", "fetch LLM price history snapshots")
     return parser
 
 
@@ -161,6 +168,33 @@ def main(argv: list[str] | None = None) -> int:
 
     if arguments.command == "dashboard":
         serve(Dashboard(arguments.config, arguments.store), port=arguments.port)
+        return 0
+
+    if arguments.command == "fetch-tokens":
+        try:
+            payload = datasets.fetch_rankings(
+                arguments.start or None,
+                arguments.end or None,
+                days=arguments.days,
+            )
+            rows = datasets.token_rows(payload)
+            save_rows(rows, datasets.TOKEN_BOARD, arguments.store)
+        except (datasets.MissingApiKey, ValueError, OSError) as exc:
+            print(f"fetch-tokens failed: {exc}", file=sys.stderr)
+            return 2
+        summary = {"board": datasets.TOKEN_BOARD, "rows": len(rows)}
+        print(render_json(summary) if arguments.json else f"wrote {len(rows)} vendor-day rows to {datasets.TOKEN_BOARD}")
+        return 0
+
+    if arguments.command == "fetch-prices":
+        try:
+            rows = datasets.price_rows(datasets.fetch_price_history())
+            save_rows(rows, datasets.PRICE_BOARD, arguments.store)
+        except (ValueError, OSError) as exc:
+            print(f"fetch-prices failed: {exc}", file=sys.stderr)
+            return 2
+        summary = {"board": datasets.PRICE_BOARD, "rows": len(rows)}
+        print(render_json(summary) if arguments.json else f"wrote {len(rows)} price rows to {datasets.PRICE_BOARD}")
         return 0
 
     if arguments.command == "run":
