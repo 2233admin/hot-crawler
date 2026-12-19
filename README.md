@@ -96,6 +96,19 @@ hot-crawler --opencli C:\tools\opencli.cmd run eastmoney-kuaixun
 - `post` 作业只有映射到有效来源日期才写 `source_at`；刷新时上游缺失的来源时间和互动计数保留旧值。
 - `snapshot` 是新闻、公告、股东、资金流、榜单这类，一次采样就是一次快照。
 
+## 数据集板
+
+两个公开 HTTP 数据源直接落板，不经 OpenCLI：
+
+```powershell
+$env:OPENROUTER_API_KEY = "<your key>"
+hot-crawler fetch-tokens --days 30   # OpenRouter 每日 top50+other，按厂商聚合 token 量
+hot-crawler fetch-prices             # LLM 价格历史全量快照 (CC BY 4.0)
+hot-crawler boards
+```
+
+`fetch-tokens` 需要 key 在环境变量里，缺失时报错退出、不写板。口径与限制见 `docs/behavior.md` 的“公开数据集板”一节。
+
 ## 并发
 
 ```powershell
