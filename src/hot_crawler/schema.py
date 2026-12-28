@@ -47,5 +47,7 @@ HOT_SCHEMA = pa.schema(
         ("output_price", pa.float64()),
         ("cached_price", pa.float64()),
         ("context_window", pa.int64()),
+        # True when created_at fell back to date_hint or date_in_url.
+        ("timestamp_inferred", pa.bool_()),
     ]
 )

@@ -12,6 +12,7 @@ keyword fan-out and the calendar lookup are all fields, not module globals.
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -20,11 +21,15 @@ from threading import Semaphore
 
 from .jobs import Job
 from .payload import extract_records
+from .projection import write_board_meta
 from .records import FieldMap, build_rows
 from .store import save_rows
 from .transport import OpenCliRunner
 
 KeywordState = str  # "success" | "empty" | "failed"
+OnRecordsCallback = Callable[
+    [Job, str, list[dict] | None, list[str], Exception | None], None
+]
 
 
 class MissingMarketData(ValueError):
@@ -128,7 +133,8 @@ class Runner:
         seats: int = 4,
         keyword_workers: int = 4,
         job_workers: int = 1,
-        calendar: callable | None = None,
+        calendar: Callable[[], str] | None = None,
+        on_records: OnRecordsCallback | None = None,
     ) -> None:
         if seats < 1 or keyword_workers < 1 or job_workers < 1:
             raise ValueError(
@@ -139,6 +145,7 @@ class Runner:
         self.keyword_workers = keyword_workers
         self.job_workers = job_workers
         self._calendar = calendar
+        self.on_records = on_records
         self._seats = Semaphore(seats)
 
     # -- placeholders ----------------------------------------------------
@@ -182,12 +189,23 @@ class Runner:
 
     def _call(self, job: Job, keyword: str) -> KeywordOutcome:
         """Run one keyword and turn its records into rows."""
+        argv = list(job.argv)
         try:
+            argv = self.render_argv(job, keyword)
             with self._seats:
-                payload = self.transport.payload(
-                    self.render_argv(job, keyword), job.timeout
-                )
+                payload = self.transport.payload(argv, job.timeout)
             records = extract_records(payload, job.records)
+        except (ValueError, RuntimeError, subprocess.SubprocessError, OSError) as exc:
+            if self.on_records is not None:
+                self.on_records(job, keyword, None, argv, exc)
+            return KeywordOutcome(
+                keyword, "failed", error=f"{type(exc).__name__}: {exc}"
+            )
+
+        if self.on_records is not None:
+            self.on_records(job, keyword, records, argv, None)
+
+        try:
             if not records and job.kind == "market":
                 raise MissingMarketData("no market observations")
             fields = FieldMap.of(job.fields)
@@ -222,7 +240,9 @@ class Runner:
                     pool.map(lambda keyword: self._call(job, keyword), keywords)
                 )
         rows = [row for outcome in outcomes for row in outcome.rows]
-        save_rows(rows, job.board, store)
+        target = save_rows(rows, job.board, store)
+        if rows and target.exists():
+            write_board_meta(target.parent, job=job)
         return JobResult(id=job.id, board=job.board, outcomes=outcomes)
 
     def run_jobs(self, jobs: list[Job], store: Path) -> list[JobResult]:

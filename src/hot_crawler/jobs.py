@@ -8,6 +8,7 @@ downstream works with validated fields instead of raw dictionaries.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -19,6 +20,7 @@ JOB_KINDS: tuple[str, ...] = ("market", "post", "snapshot")
 MARKETS: tuple[str, ...] = ("china", "global", "unscoped")
 DATE_POLICIES: tuple[str, ...] = ("now", "source")
 DEFAULT_TIMEOUT = 180
+TIMEZONE_PATTERN = re.compile(r"^(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$")
 
 
 class JobConfigError(ValueError):
@@ -41,6 +43,7 @@ class Job:
     date_in_url: bool = False
     kind: JobKind = "snapshot"
     market: Market = "unscoped"
+    timezone: str = ""
 
     def __post_init__(self) -> None:
         if not self.id:
@@ -50,17 +53,34 @@ class Job:
         if not self.argv or not all(isinstance(part, str) for part in self.argv):
             raise JobConfigError(f"{self.id}: argv must be a non-empty list of strings")
         if self.kind not in JOB_KINDS:
-            raise JobConfigError(f"{self.id}: unknown kind {self.kind!r}; use one of {JOB_KINDS}")
+            raise JobConfigError(
+                f"{self.id}: unknown kind {self.kind!r}; use one of {JOB_KINDS}"
+            )
         if self.market not in MARKETS:
-            raise JobConfigError(f"{self.id}: unknown market {self.market!r}; use one of {MARKETS}")
+            raise JobConfigError(
+                f"{self.id}: unknown market {self.market!r}; use one of {MARKETS}"
+            )
         if self.date not in DATE_POLICIES:
-            raise JobConfigError(f"{self.id}: unknown date policy {self.date!r}; use one of {DATE_POLICIES}")
+            raise JobConfigError(
+                f"{self.id}: unknown date policy {self.date!r}; use one of {DATE_POLICIES}"
+            )
         if not isinstance(self.timeout, int) or self.timeout <= 0:
             raise JobConfigError(f"{self.id}: timeout must be a positive integer")
         if not isinstance(self.key, str) and not (
-            isinstance(self.key, list) and self.key and all(isinstance(part, str) for part in self.key)
+            isinstance(self.key, list)
+            and self.key
+            and all(isinstance(part, str) for part in self.key)
         ):
-            raise JobConfigError(f"{self.id}: key must be a field name or a non-empty list of field names")
+            raise JobConfigError(
+                f"{self.id}: key must be a field name or a non-empty list of field names"
+            )
+        if not isinstance(self.timezone, str):
+            raise JobConfigError(f"{self.id}: timezone must be a string")
+        if self.timezone and not TIMEZONE_PATTERN.fullmatch(self.timezone):
+            raise JobConfigError(
+                f"{self.id}: invalid timezone {self.timezone!r}; "
+                "use 'Z' or '+HH:MM'/'-HH:MM'"
+            )
 
     @property
     def uses_keywords(self) -> bool:
@@ -73,6 +93,7 @@ def _job_from_mapping(item: dict, index: int) -> Job:
     identifier = item.get("id")
     if not isinstance(identifier, str):
         raise JobConfigError(f"job #{index}: id must be a string")
+    raw_timezone = item.get("timezone", "")
     try:
         return Job(
             id=identifier,
@@ -87,21 +108,54 @@ def _job_from_mapping(item: dict, index: int) -> Job:
             date_in_url=bool(item.get("date_in_url", False)),
             kind=item.get("kind", "snapshot"),
             market=item.get("market", "unscoped"),
+            timezone="" if raw_timezone is None else raw_timezone,
         )
     except KeyError as exc:
-        raise JobConfigError(f"{identifier}: missing required field {exc.args[0]!r}") from exc
+        raise JobConfigError(
+            f"{identifier}: missing required field {exc.args[0]!r}"
+        ) from exc
     except (TypeError, ValueError) as exc:
         raise JobConfigError(f"{identifier}: {exc}") from exc
 
 
 def load_jobs(path: Path) -> list[Job]:
     """Read and validate the job definitions."""
+    path = Path(path)
     if not path.exists():
         return []
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict) or not isinstance(payload.get("jobs", []), list):
         raise JobConfigError(f"{path}: expected an object with a 'jobs' list")
     return [_job_from_mapping(item, index) for index, item in enumerate(payload["jobs"])]
+
+
+def load_job_layers(*paths: Path) -> list[Job]:
+    """Compose jobs across ordered config layers, rejecting id or board collisions.
+
+    Missing layer files are skipped (matching `load_jobs`), so an optional
+    downstream overlay file can be layered after the packaged base config.
+    """
+    composed: list[Job] = []
+    seen_ids: dict[str, Path] = {}
+    seen_boards: dict[str, tuple[str, Path]] = {}
+    for raw_path in paths:
+        layer_path = Path(raw_path)
+        for job in load_jobs(layer_path):
+            if job.id in seen_ids:
+                raise JobConfigError(
+                    f"duplicate job id {job.id!r} in {layer_path} "
+                    f"(already defined in {seen_ids[job.id]})"
+                )
+            if job.board in seen_boards:
+                prev_id, prev_path = seen_boards[job.board]
+                raise JobConfigError(
+                    f"duplicate board {job.board!r} for job {job.id!r} in {layer_path} "
+                    f"(already mounted by {prev_id!r} in {prev_path})"
+                )
+            seen_ids[job.id] = layer_path
+            seen_boards[job.board] = (job.id, layer_path)
+            composed.append(job)
+    return composed
 
 
 def write_jobs(jobs: list[Job], path: Path) -> None:
@@ -119,5 +173,7 @@ def write_jobs(jobs: list[Job], path: Path) -> None:
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     temporary.replace(path)

@@ -109,6 +109,25 @@ def render_boards(summary: list[dict]) -> str:
     return render_table(headers, rows)
 
 
+def render_projected_boards(projected: list[dict]) -> str:
+    """Projected read-only board metadata summary."""
+    headers = ["BOARD", "JOB", "ROWS", "INFERRED", "LATEST", "UPDATED"]
+    rows = [
+        [
+            str(item.get("board") or ""),
+            str(item.get("job_id") or "-"),
+            str(item.get("row_count", 0)),
+            str(item.get("inferred_timestamp_rows", 0)),
+            str(item.get("latest_created_at") or "-"),
+            str(item.get("updated_at") or "-"),
+        ]
+        for item in projected
+    ]
+    if not rows:
+        return "no projected boards"
+    return render_table(headers, rows)
+
+
 def render_rows(rows: list[dict], limit: int = 20) -> str:
     """The most recent rows of one board."""
     headers = ["CREATED", "BOARD", "TITLE", "URL"]

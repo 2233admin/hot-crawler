@@ -15,8 +15,10 @@ from pathlib import Path
 from .dashboard import Dashboard, serve
 from . import datasets
 from .jobs import Job, JobConfigError, load_jobs, write_jobs
+from .projection import list_projected_boards
 from .render import (
     render_boards,
+    render_projected_boards,
     render_jobs,
     render_json,
     render_results,
@@ -87,6 +89,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     boards = add("boards", "show what the store holds")
     boards.add_argument("--limit", type=int, default=50)
+    boards.add_argument(
+        "--projected",
+        action="store_true",
+        help="read projected meta.json board descriptors strictly read-only",
+    )
 
     rows = add("rows", "show the latest stored rows")
     rows.add_argument("--board", default="")
@@ -125,6 +132,7 @@ def _print_jobs(jobs: list[Job], as_json: bool) -> None:
             "argv": job.argv,
             "keywords": job.keywords,
             "date": job.date,
+            "timezone": job.timezone,
         }
         for job in jobs
     ]
@@ -153,7 +161,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if arguments.command == "boards":
-        summary = board_summary(arguments.store)
+        if arguments.projected:
+            projected = list_projected_boards(arguments.store)[: arguments.limit]
+            print(
+                render_json(projected)
+                if arguments.json
+                else render_projected_boards(projected)
+            )
+            return 0
+        summary = board_summary(arguments.store)[: arguments.limit]
         print(render_json(summary) if arguments.json else render_boards(summary))
         return 0
 

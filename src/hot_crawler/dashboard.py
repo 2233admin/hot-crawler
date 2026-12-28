@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from .jobs import Job, load_jobs
+from .projection import list_projected_boards
 from .render import relative_time, render_boards, render_jobs, render_rows
 from .store import board_summary, load_rows
 
@@ -97,6 +98,9 @@ class Dashboard:
     def boards(self) -> list[dict]:
         return board_summary(self.store)
 
+    def projected_boards(self) -> list[dict]:
+        return list_projected_boards(self.store)
+
     def rows(self, board: str = "", limit: int = 30) -> list[dict]:
         return load_rows(board, self.store)[-limit:]
 
@@ -147,6 +151,9 @@ def make_handler(dashboard: Dashboard):
                 return
             if parsed.path == "/api/boards":
                 self._json({"boards": dashboard.boards()})
+                return
+            if parsed.path == "/api/projected":
+                self._json({"boards": dashboard.projected_boards()})
                 return
             if parsed.path == "/api/rows":
                 board = (query.get("board") or [""])[0]
