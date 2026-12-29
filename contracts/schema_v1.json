@@ -1,0 +1,214 @@
+{
+  "contract_version": "v1",
+  "schemas": {
+    "corpus_row": {
+      "columns": [
+        {
+          "name": "code",
+          "data_type": "string",
+          "nullable": true
+        },
+        {
+          "name": "url",
+          "data_type": "string",
+          "nullable": true
+        },
+        {
+          "name": "board",
+          "data_type": "string",
+          "nullable": true
+        },
+        {
+          "name": "title",
+          "data_type": "string",
+          "nullable": true
+        },
+        {
+          "name": "floor",
+          "data_type": "int32",
+          "nullable": true
+        },
+        {
+          "name": "uid",
+          "data_type": "string",
+          "nullable": true
+        },
+        {
+          "name": "author",
+          "data_type": "string",
+          "nullable": true
+        },
+        {
+          "name": "created_at",
+          "data_type": "string",
+          "nullable": true
+        },
+        {
+          "name": "text",
+          "data_type": "string",
+          "nullable": true
+        },
+        {
+          "name": "n_img",
+          "data_type": "int32",
+          "nullable": true
+        },
+        {
+          "name": "source",
+          "data_type": "string",
+          "nullable": true
+        }
+      ]
+    },
+    "hot_row": {
+      "columns": [
+        {
+          "name": "code",
+          "data_type": "string",
+          "nullable": true
+        },
+        {
+          "name": "url",
+          "data_type": "string",
+          "nullable": true
+        },
+        {
+          "name": "board",
+          "data_type": "string",
+          "nullable": true
+        },
+        {
+          "name": "title",
+          "data_type": "string",
+          "nullable": true
+        },
+        {
+          "name": "floor",
+          "data_type": "int32",
+          "nullable": true
+        },
+        {
+          "name": "uid",
+          "data_type": "string",
+          "nullable": true
+        },
+        {
+          "name": "author",
+          "data_type": "string",
+          "nullable": true
+        },
+        {
+          "name": "created_at",
+          "data_type": "string",
+          "nullable": true
+        },
+        {
+          "name": "text",
+          "data_type": "string",
+          "nullable": true
+        },
+        {
+          "name": "n_img",
+          "data_type": "int32",
+          "nullable": true
+        },
+        {
+          "name": "source",
+          "data_type": "string",
+          "nullable": true
+        },
+        {
+          "name": "likes",
+          "data_type": "int64",
+          "nullable": true
+        },
+        {
+          "name": "comments",
+          "data_type": "int64",
+          "nullable": true
+        },
+        {
+          "name": "shares",
+          "data_type": "int64",
+          "nullable": true
+        },
+        {
+          "name": "plays",
+          "data_type": "int64",
+          "nullable": true
+        },
+        {
+          "name": "close",
+          "data_type": "double",
+          "nullable": true
+        },
+        {
+          "name": "volume",
+          "data_type": "double",
+          "nullable": true
+        },
+        {
+          "name": "amount",
+          "data_type": "double",
+          "nullable": true
+        },
+        {
+          "name": "hold_num",
+          "data_type": "int64",
+          "nullable": true
+        },
+        {
+          "name": "ratio",
+          "data_type": "double",
+          "nullable": true
+        },
+        {
+          "name": "change",
+          "data_type": "string",
+          "nullable": true
+        },
+        {
+          "name": "kind",
+          "data_type": "string",
+          "nullable": true
+        },
+        {
+          "name": "source_at",
+          "data_type": "string",
+          "nullable": true
+        },
+        {
+          "name": "total_tokens",
+          "data_type": "int64",
+          "nullable": true
+        },
+        {
+          "name": "input_price",
+          "data_type": "double",
+          "nullable": true
+        },
+        {
+          "name": "output_price",
+          "data_type": "double",
+          "nullable": true
+        },
+        {
+          "name": "cached_price",
+          "data_type": "double",
+          "nullable": true
+        },
+        {
+          "name": "context_window",
+          "data_type": "int64",
+          "nullable": true
+        },
+        {
+          "name": "timestamp_inferred",
+          "data_type": "bool",
+          "nullable": true
+        }
+      ]
+    }
+  },
+  "sha256": "3ae13f3f5be0e3d214290e5b7c814804de060ed541686d2cfb3e4682e2791981"
+}
