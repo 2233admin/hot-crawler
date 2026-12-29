@@ -79,7 +79,7 @@ class Job:
             )
         if not isinstance(self.timezone, str):
             raise JobConfigError(f"{self.id}: timezone must be a string")
-        if self.timezone and not TIMEZONE_PATTERN.fullmatch(self.timezone):
+        if self.timezone and (not TIMEZONE_PATTERN.fullmatch(self.timezone) or self.timezone == "-00:00"):
             raise JobConfigError(
                 f"{self.id}: invalid timezone {self.timezone!r}; "
                 "use 'Z' or '+HH:MM'/'-HH:MM'"
