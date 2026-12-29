@@ -12,16 +12,26 @@ keyword fan-out and the calendar lookup are all fields, not module globals.
 from __future__ import annotations
 
 import subprocess
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from threading import Semaphore
+from typing import Any
 
+from .body_store import BodyStore
+from .grants import GrantDeniedError, GrantPolicy, check_job_grants
 from .jobs import Job
 from .payload import extract_records
-from .projection import write_board_meta
+from .projection import (
+    EpochFence,
+    META_FILENAME,
+    OfflineReadView,
+    ProjectionTransition,
+    _read_disk_epoch,
+)
 from .records import FieldMap, build_rows
 from .store import save_rows
 from .transport import OpenCliRunner
@@ -46,6 +56,10 @@ class KeywordOutcome:
     records: int = 0
     rejected: int = 0
     error: str | None = None
+    body_sha256: str | None = None
+    fetch_ms: float = 0.0
+    body_store_ms: float = 0.0
+    parse_ms: float = 0.0
 
     @property
     def row_count(self) -> int:
@@ -63,6 +77,8 @@ class JobResult:
     id: str
     board: str
     outcomes: list[KeywordOutcome] = field(default_factory=list)
+    body_sha256: str | None = None
+    from_cache: bool = False
 
     @property
     def rows(self) -> int:
@@ -109,7 +125,7 @@ class JobResult:
             "errors": self.errors,
             "rejected": self.rejected,
         }
-        if len(self.outcomes) > 1 or self.outcomes[0].keyword:
+        if len(self.outcomes) > 1 or (self.outcomes and self.outcomes[0].keyword):
             payload.update(
                 keywords=[outcome.keyword for outcome in self.outcomes],
                 rows_per_keyword={
@@ -121,11 +137,15 @@ class JobResult:
             )
         else:
             payload["records"] = self.records
+        if self.body_sha256 is not None:
+            payload["body_sha256"] = self.body_sha256
+        if self.from_cache:
+            payload["from_cache"] = True
         return payload
 
 
 class Runner:
-    """Runs jobs with an explicit seat limit and an explicit transport."""
+    """Runs jobs with an explicit seat limit, transport, grant policy, and body store."""
 
     def __init__(
         self,
@@ -135,6 +155,13 @@ class Runner:
         job_workers: int = 1,
         calendar: Callable[[], str] | None = None,
         on_records: OnRecordsCallback | None = None,
+        grant_policy: GrantPolicy | None = None,
+        body_store: BodyStore | None = None,
+        telemetry: Any = None,
+        cache_only: bool = False,
+        epoch_fence: EpochFence | None = None,
+        store: Path | str | None = None,
+        jobs: list[Job] | dict[str, Job] | None = None,
     ) -> None:
         if seats < 1 or keyword_workers < 1 or job_workers < 1:
             raise ValueError(
@@ -146,7 +173,23 @@ class Runner:
         self.job_workers = job_workers
         self._calendar = calendar
         self.on_records = on_records
+        self.grant_policy = grant_policy
+        self.body_store = body_store
+        self.telemetry = telemetry
+        self.cache_only = cache_only
+        self.epoch_fence = epoch_fence if epoch_fence is not None else EpochFence()
+        self.store = Path(store) if store is not None else None
+        if isinstance(jobs, dict):
+            self._jobs: dict[str, Job] = dict(jobs)
+        elif jobs is not None:
+            self._jobs = {job.id: job for job in jobs}
+        else:
+            self._jobs = {}
         self._seats = Semaphore(seats)
+
+    def _emit(self, event: str, **fields: Any) -> None:
+        if self.telemetry is not None:
+            self.telemetry.emit(event, **fields)
 
     # -- placeholders ----------------------------------------------------
 
@@ -190,22 +233,40 @@ class Runner:
     def _call(self, job: Job, keyword: str) -> KeywordOutcome:
         """Run one keyword and turn its records into rows."""
         argv = list(job.argv)
+        body_sha256: str | None = None
+        fetch_ms = 0.0
+        body_store_ms = 0.0
+        parse_ms = 0.0
         try:
             argv = self.render_argv(job, keyword)
+            t_fetch = time.perf_counter()
             with self._seats:
                 payload = self.transport.payload(argv, job.timeout)
+            fetch_ms = round((time.perf_counter() - t_fetch) * 1000.0, 3)
+
+            if self.body_store is not None:
+                t_body = time.perf_counter()
+                body_sha256 = self.body_store.put_json(payload)
+                body_store_ms = round((time.perf_counter() - t_body) * 1000.0, 3)
+
             records = extract_records(payload, job.records)
         except (ValueError, RuntimeError, subprocess.SubprocessError, OSError) as exc:
             if self.on_records is not None:
                 self.on_records(job, keyword, None, argv, exc)
             return KeywordOutcome(
-                keyword, "failed", error=f"{type(exc).__name__}: {exc}"
+                keyword,
+                "failed",
+                error=f"{type(exc).__name__}: {exc}",
+                body_sha256=body_sha256,
+                fetch_ms=fetch_ms,
+                body_store_ms=body_store_ms,
             )
 
         if self.on_records is not None:
             self.on_records(job, keyword, records, argv, None)
 
         try:
+            t_parse = time.perf_counter()
             if not records and job.kind == "market":
                 raise MissingMarketData("no market observations")
             fields = FieldMap.of(job.fields)
@@ -215,9 +276,16 @@ class Runner:
                     row["uid"] = keyword
             if records and not rows:
                 raise ValueError("no usable records")
+            parse_ms = round((time.perf_counter() - t_parse) * 1000.0, 3)
         except (ValueError, RuntimeError, subprocess.SubprocessError, OSError) as exc:
             return KeywordOutcome(
-                keyword, "failed", error=f"{type(exc).__name__}: {exc}"
+                keyword,
+                "failed",
+                error=f"{type(exc).__name__}: {exc}",
+                body_sha256=body_sha256,
+                fetch_ms=fetch_ms,
+                body_store_ms=body_store_ms,
+                parse_ms=parse_ms,
             )
         return KeywordOutcome(
             keyword,
@@ -225,10 +293,101 @@ class Runner:
             rows=rows,
             records=len(records),
             rejected=len(records) - len(rows),
+            body_sha256=body_sha256,
+            fetch_ms=fetch_ms,
+            body_store_ms=body_store_ms,
+            parse_ms=parse_ms,
         )
 
-    def run_job(self, job: Job, store: Path) -> JobResult:
+    def _commit_projection(
+        self,
+        job: Job,
+        store: Path,
+        parquet_path: Path,
+        *,
+        body_sha256: str | None = None,
+        updated_at: str | None = None,
+    ) -> dict[str, Any]:
+        # If the in-memory fence has not seen this board yet, adopt any persisted epoch.
+        if self.epoch_fence.current(job.board) == 0:
+            disk_epoch = _read_disk_epoch(parquet_path.parent / META_FILENAME)
+            if disk_epoch > 0:
+                self.epoch_fence.sync(job.board, disk_epoch)
+        expected_epoch = self.epoch_fence.current(job.board)
+        transition = ProjectionTransition(
+            board=job.board,
+            store=store,
+            parquet_path=parquet_path,
+            rows=None,
+            expected_epoch=expected_epoch,
+            fence=self.epoch_fence,
+            job=job,
+            body_sha256=body_sha256,
+            listing_mode=job.needs.listing_mode,
+            updated_at=updated_at,
+            board_dir=parquet_path.parent,
+        )
+        return transition.commit()
+
+    def run_job(self, job: Job, store: Path | str | None = None) -> JobResult:
         """Run every keyword of one job and persist the usable rows."""
+        resolved_store = Path(store) if store is not None else self.store
+        if resolved_store is None:
+            raise ValueError("store path must be provided")
+
+        grant_ms = 0.0
+        if self.grant_policy is not None:
+            t_grant = time.perf_counter()
+            try:
+                check_job_grants(job, self.grant_policy)
+            except GrantDeniedError as exc:
+                grant_ms = round((time.perf_counter() - t_grant) * 1000.0, 3)
+                self._emit(
+                    "grant_denied",
+                    job_id=job.id,
+                    board=job.board,
+                    reason=exc.reason,
+                    needed=exc.needed,
+                    granted=exc.granted,
+                    grant_ms=grant_ms,
+                )
+                raise
+            grant_ms = round((time.perf_counter() - t_grant) * 1000.0, 3)
+            self._emit(
+                "grant_checked",
+                job_id=job.id,
+                board=job.board,
+                allowed=True,
+                grant_ms=grant_ms,
+            )
+
+        if self.cache_only:
+            view = OfflineReadView(resolved_store, self.body_store)
+            meta = view.read_board_meta(job.board)
+            cached_rows = view.read_latest_jsonl(job.board)
+            outcome = KeywordOutcome(
+                keyword="",
+                state="success" if cached_rows else "empty",
+                rows=cached_rows,
+                records=len(cached_rows),
+                body_sha256=meta.get("body_sha256"),
+            )
+            self._emit(
+                "cache_only_hit",
+                job_id=job.id,
+                board=job.board,
+                rows=len(cached_rows),
+                invalidation_epoch=meta.get("invalidation_epoch"),
+                grant_ms=grant_ms,
+            )
+            return JobResult(
+                id=job.id,
+                board=job.board,
+                outcomes=[outcome],
+                body_sha256=meta.get("body_sha256"),
+                from_cache=True,
+            )
+
         keywords = job.keywords or [""]
         if len(keywords) == 1:
             outcomes = [self._call(job, keywords[0])]
@@ -240,12 +399,178 @@ class Runner:
                     pool.map(lambda keyword: self._call(job, keyword), keywords)
                 )
         rows = [row for outcome in outcomes for row in outcome.rows]
-        target = save_rows(rows, job.board, store)
-        if rows and target.exists():
-            write_board_meta(target.parent, job=job)
-        return JobResult(id=job.id, board=job.board, outcomes=outcomes)
+        body_hashes = [o.body_sha256 for o in outcomes if o.body_sha256]
+        job_body_sha256 = body_hashes[-1] if body_hashes else None
 
-    def run_jobs(self, jobs: list[Job], store: Path) -> list[JobResult]:
+        t_store = time.perf_counter()
+        target = save_rows(rows, job.board, resolved_store)
+        store_ms = round((time.perf_counter() - t_store) * 1000.0, 3)
+
+        project_ms = 0.0
+        if rows and target.exists():
+            t_proj = time.perf_counter()
+            self._commit_projection(
+                job,
+                resolved_store,
+                target,
+                body_sha256=job_body_sha256,
+            )
+            project_ms = round((time.perf_counter() - t_proj) * 1000.0, 3)
+
+        result = JobResult(
+            id=job.id,
+            board=job.board,
+            outcomes=outcomes,
+            body_sha256=job_body_sha256,
+        )
+        self._emit(
+            "job_completed",
+            job_id=job.id,
+            board=job.board,
+            status=result.status,
+            rows=result.rows,
+            body_sha256=job_body_sha256,
+            grant_ms=grant_ms,
+            fetch_ms=round(sum(o.fetch_ms for o in outcomes), 3),
+            body_store_ms=round(sum(o.body_store_ms for o in outcomes), 3),
+            parse_ms=round(sum(o.parse_ms for o in outcomes), 3),
+            store_ms=store_ms,
+            project_ms=project_ms,
+        )
+        return result
+
+    def replay_from_body_store(
+        self,
+        job_id: str | Job,
+        body_sha256: str,
+        *,
+        keyword: str = "",
+        observed_at: str | None = None,
+        store: Path | str | None = None,
+        jobs: list[Job] | dict[str, Job] | None = None,
+    ) -> JobResult:
+        """Deterministically replay a stored raw body without invoking transport."""
+        if isinstance(job_id, Job):
+            job = job_id
+        else:
+            registry: dict[str, Job] = dict(self._jobs)
+            if isinstance(jobs, dict):
+                registry.update(jobs)
+            elif jobs is not None:
+                for candidate in jobs:
+                    registry[candidate.id] = candidate
+            if job_id not in registry:
+                raise KeyError(f"unknown job id {job_id!r}")
+            job = registry[job_id]
+
+        resolved_store = Path(store) if store is not None else self.store
+        if resolved_store is None and self.body_store is not None:
+            resolved_store = self.body_store.root
+        if resolved_store is None:
+            raise ValueError("store path must be provided for replay")
+
+        active_body_store = (
+            self.body_store
+            if self.body_store is not None
+            else BodyStore(resolved_store)
+        )
+        payload = active_body_store.get_json(body_sha256)
+        argv = list(job.argv)
+
+        t_parse = time.perf_counter()
+        try:
+            records = extract_records(payload, job.records)
+        except ValueError as exc:
+            if self.on_records is not None:
+                self.on_records(job, keyword, None, argv, exc)
+            outcome = KeywordOutcome(
+                keyword,
+                "failed",
+                error=f"{type(exc).__name__}: {exc}",
+                body_sha256=body_sha256,
+            )
+            return JobResult(
+                id=job.id,
+                board=job.board,
+                outcomes=[outcome],
+                body_sha256=body_sha256,
+            )
+
+        try:
+            if not records and job.kind == "market":
+                raise MissingMarketData("no market observations")
+            fields = FieldMap.of(job.fields)
+            rows = build_rows(records, job, scope=keyword, fields=fields)
+            if keyword and not job.fields.get("uid"):
+                for row in rows:
+                    row["uid"] = keyword
+            if records and not rows:
+                raise ValueError("no usable records")
+            parse_ms = round((time.perf_counter() - t_parse) * 1000.0, 3)
+        except (ValueError, RuntimeError, OSError) as exc:
+            if self.on_records is not None:
+                self.on_records(job, keyword, records, argv, exc)
+            outcome = KeywordOutcome(
+                keyword,
+                "failed",
+                error=f"{type(exc).__name__}: {exc}",
+                body_sha256=body_sha256,
+            )
+            return JobResult(
+                id=job.id,
+                board=job.board,
+                outcomes=[outcome],
+                body_sha256=body_sha256,
+            )
+
+        t_store = time.perf_counter()
+        target = save_rows(rows, job.board, resolved_store)
+        store_ms = round((time.perf_counter() - t_store) * 1000.0, 3)
+
+        project_ms = 0.0
+        if rows and target.exists():
+            t_proj = time.perf_counter()
+            self._commit_projection(
+                job,
+                resolved_store,
+                target,
+                body_sha256=body_sha256,
+                updated_at=observed_at,
+            )
+            project_ms = round((time.perf_counter() - t_proj) * 1000.0, 3)
+
+        if self.on_records is not None:
+            self.on_records(job, keyword, records, argv, None)
+
+        outcome = KeywordOutcome(
+            keyword=keyword,
+            state="success" if rows else "empty",
+            rows=rows,
+            records=len(records),
+            rejected=len(records) - len(rows),
+            body_sha256=body_sha256,
+            parse_ms=parse_ms,
+        )
+        result = JobResult(
+            id=job.id,
+            board=job.board,
+            outcomes=[outcome],
+            body_sha256=body_sha256,
+        )
+        self._emit(
+            "job_replayed",
+            job_id=job.id,
+            board=job.board,
+            status=result.status,
+            rows=result.rows,
+            body_sha256=body_sha256,
+            parse_ms=parse_ms,
+            store_ms=store_ms,
+            project_ms=project_ms,
+        )
+        return result
+
+    def run_jobs(self, jobs: list[Job], store: Path | str | None = None) -> list[JobResult]:
         """Run several jobs, keeping the result order of the input."""
         if not jobs:
             return []
