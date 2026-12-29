@@ -179,3 +179,41 @@ def test_the_pollution_guard_catches_a_suite_that_writes_into_the_repo(tmp_path)
     finally:
         for path in ROOT.glob("guard-probe*"):
             path.unlink() if path.is_file() else path.rmdir()
+
+
+def test_the_checker_rejects_internal_docs_directory_and_path_segments(tmp_path):
+    """Any file under docs/internal-docs or carrying that path segment must fail."""
+    internal_seg = "内部" + "资料"
+
+    scratch1 = tmp_path / "tree1"
+    target1 = scratch1 / "docs" / internal_seg / "seed-exp" / "notes.md"
+    target1.parent.mkdir(parents=True)
+    target1.write_text("clean content\n", encoding="utf-8")
+    findings1 = boundary.scan(scratch1)
+    assert any(f[2] == "internal docs path" for f in findings1), findings1
+
+    scratch2 = tmp_path / "tree2"
+    target2 = scratch2 / "misc" / f"archive-{internal_seg}.bin"
+    target2.parent.mkdir(parents=True)
+    target2.write_bytes(b"\x00\x01\x02")
+    findings2 = boundary.scan(scratch2)
+    assert any(f[2] == "internal docs path" for f in findings2), findings2
+
+
+def test_no_tracked_internal_docs_exist_in_repo():
+    import subprocess
+
+    internal_seg = "内部" + "资料"
+    result = subprocess.run(
+        ["git", "ls-files", "-z"],
+        cwd=ROOT,
+        capture_output=True,
+        check=True,
+    )
+    tracked = [
+        item.decode("utf-8", errors="surrogateescape")
+        for item in result.stdout.split(b"\0")
+        if item
+    ]
+    leaked = [p for p in tracked if internal_seg in p]
+    assert leaked == [], f"tracked internal docs found: {leaked}"
