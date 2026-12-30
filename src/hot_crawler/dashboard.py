@@ -11,9 +11,15 @@ from __future__ import annotations
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
+from .body_store import OfflineMissError
 from .jobs import Job, load_jobs
+from .projection import (
+    OfflineReadView,
+    ProjectionCorruptError,
+    list_projected_boards,
+)
 from .render import relative_time, render_boards, render_jobs, render_rows
 from .store import board_summary, load_rows
 
@@ -97,6 +103,18 @@ class Dashboard:
     def boards(self) -> list[dict]:
         return board_summary(self.store)
 
+    def projected_boards(self) -> list[dict]:
+        return list_projected_boards(self.store)
+
+    def offline_view(self) -> OfflineReadView:
+        return OfflineReadView(self.store)
+
+    def projected_latest(self, board: str, limit: int | None = None) -> list[dict]:
+        return self.offline_view().read_latest_jsonl(board, limit=limit)
+
+    def projected_dates(self, board: str) -> dict:
+        return self.offline_view().read_by_date(board)
+
     def rows(self, board: str = "", limit: int = 30) -> list[dict]:
         return load_rows(board, self.store)[-limit:]
 
@@ -148,6 +166,37 @@ def make_handler(dashboard: Dashboard):
             if parsed.path == "/api/boards":
                 self._json({"boards": dashboard.boards()})
                 return
+            if parsed.path == "/api/projected":
+                try:
+                    self._json({"boards": dashboard.projected_boards()})
+                except ProjectionCorruptError as exc:
+                    self._json({"error": str(exc)}, status=500)
+                return
+            if parsed.path.startswith("/api/projected/"):
+                suffix = parsed.path[len("/api/projected/") :]
+                parts = suffix.split("/")
+                if len(parts) == 2 and parts[0] and parts[1] in {"latest", "dates"}:
+                    board = unquote(parts[0])
+                    action = parts[1]
+                    try:
+                        if action == "latest":
+                            raw_limit = (query.get("limit") or [None])[0]
+                            limit = int(raw_limit) if raw_limit is not None else None
+                            rows = dashboard.projected_latest(board, limit=limit)
+                            self._json({"board": board, "rows": rows})
+                            return
+                        dates = dashboard.projected_dates(board)
+                        self._json(dates)
+                        return
+                    except ValueError as exc:
+                        if isinstance(exc, ProjectionCorruptError):
+                            self._json({"error": str(exc)}, status=500)
+                        else:
+                            self._json({"error": f"invalid query: {exc}"}, status=400)
+                        return
+                    except OfflineMissError as exc:
+                        self._json({"error": str(exc)}, status=404)
+                        return
             if parsed.path == "/api/rows":
                 board = (query.get("board") or [""])[0]
                 limit = int((query.get("limit") or ["30"])[0])

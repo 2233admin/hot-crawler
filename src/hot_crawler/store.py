@@ -21,6 +21,7 @@ from .schema import HOT_SCHEMA
 
 
 DEFAULT_STORE = Path(__file__).resolve().parent.parent.parent / "data" / "hot"
+_SCHEMA_FIELDS: tuple[str, ...] = tuple(HOT_SCHEMA.names)
 
 
 def store_path(board: str, store: Path) -> Path:
@@ -44,27 +45,50 @@ def board_lock(path: Path):
         yield  # Closing the descriptor releases the OS lock even on failure.
 
 
+def _read_parquet_rows(path: Path) -> list[dict]:
+    """Read one Parquet file, normalizing legacy schemas onto HOT_SCHEMA."""
+    with pq.ParquetFile(path) as reader:
+        table = reader.read()
+    present = set(table.schema.names)
+    missing = [name for name in _SCHEMA_FIELDS if name not in present]
+    rows = table.to_pylist()
+    if missing:
+        defaults = {
+            name: (False if name == "timestamp_inferred" else None)
+            for name in missing
+        }
+        rows = [{**defaults, **row} for row in rows]
+    return rows
+
+
 def _merged_row(row: dict, old: dict | None) -> dict:
     """Merge one new row into the row already stored under the same code."""
+    merged = dict(row)
+    if merged.get("source_at"):
+        merged["timestamp_inferred"] = False
     if old is None:
-        return row
-    if row.get("kind") == "market" and row["volume"] is None:
+        return merged
+    if merged.get("kind") == "market" and merged.get("volume") is None:
         volume = old.get("volume")
         if (
             volume is not None
             and isfinite(volume)
             and (volume > 0 or (volume == 0 and old.get("kind") == "market"))
         ):
-            return {**row, "volume": volume}
-    if row.get("kind") == "post":
+            merged["volume"] = volume
+        return merged
+    if merged.get("kind") == "post":
         preserved = {
             field: old.get(field)
             for field in ("source_at", "likes", "comments", "shares", "plays")
-            if row.get(field) is None and old.get(field) is not None
+            if merged.get(field) is None and old.get(field) is not None
         }
+        if "source_at" in preserved and "timestamp_inferred" in old:
+            preserved["timestamp_inferred"] = old.get("timestamp_inferred")
         if preserved:
-            return {**row, **preserved}
-    return row
+            merged.update(preserved)
+        return merged
+    return merged
 
 
 def save_rows(rows: list[dict], board: str, store: Path | str) -> Path:
@@ -77,8 +101,7 @@ def save_rows(rows: list[dict], board: str, store: Path | str) -> Path:
     with board_lock(target.with_suffix(".lock")):
         merged: dict[str, dict] = {}
         if target.exists():
-            with pq.ParquetFile(target) as old:
-                merged.update((row["code"], row) for row in old.read().to_pylist())
+            merged.update((row["code"], row) for row in _read_parquet_rows(target))
         for row in rows:
             legacy_code = row.get("_legacy_code")
             if legacy_code:
@@ -116,10 +139,10 @@ def load_rows(board: str = "", store: Path | str = DEFAULT_STORE) -> list[dict]:
     rows: list[dict] = []
     if store.exists():
         for path in sorted(store.rglob("rows.parquet")):
-            rows.extend(pq.ParquetFile(path).read().to_pylist())
+            rows.extend(_read_parquet_rows(path))
     if board:
         rows = [row for row in rows if row["board"] == board]
-    return sorted(rows, key=lambda row: row["created_at"])
+    return sorted(rows, key=lambda row: row.get("created_at") or "")
 
 
 def board_summary(store: Path | str) -> list[dict]:
@@ -129,8 +152,7 @@ def board_summary(store: Path | str) -> list[dict]:
     if not store.exists():
         return summary
     for path in sorted(store.rglob("rows.parquet")):
-        table = pq.ParquetFile(path).read()
-        rows = table.to_pylist()
+        rows = _read_parquet_rows(path)
         board = path.parent.name
         stamps = sorted(row["created_at"] for row in rows if row.get("created_at"))
         summary.append(

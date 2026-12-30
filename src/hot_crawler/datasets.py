@@ -87,6 +87,7 @@ def _base_row(board: str, source: str, key: str) -> dict:
         "output_price": None,
         "cached_price": None,
         "context_window": None,
+        "timestamp_inferred": False,
     }
 
 

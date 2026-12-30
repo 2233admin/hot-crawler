@@ -7,8 +7,8 @@ reach the public repository unnoticed.
 Two kinds of rules:
 
 - Category rules live here. They name a shape, never a value: a private
-  address range, a local absolute path, a credential assignment. This file
-  therefore obeys its own rules.
+  address range, a local absolute path, a credential assignment, or a
+  forbidden internal path. This file therefore obeys its own rules.
 - Value rules name the specific things that must not ship: the private host,
   the private repository, the operator account. Those live in
   `boundary-values.local.json`, which is not in the published tree. Without
@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -64,6 +65,13 @@ FORBIDDEN: dict[str, re.Pattern] = {
             r"(?i)\b(?:api[_-]?key|secret|token|password)\s*[=:]\s*"
             r"['\"][A-Za-z0-9+/=_\-]{16,}['\"]"
         ]
+    ),
+}
+
+# Path-level rules: relative paths that must never exist or be tracked.
+FORBIDDEN_PATHS: dict[str, re.Pattern] = {
+    "internal docs path": _pattern(
+        [r"(?:^|/)docs/内部", r"资料(?:/|$)|内部", r"资料"]
     ),
 }
 
@@ -112,8 +120,8 @@ def load_value_rules(
     return rules, missing
 
 
-def candidate_files(root: Path) -> tuple[list[Path], list[Path]]:
-    """Return the text files to scan and the entries that could not be read."""
+def _all_entries(root: Path) -> tuple[list[Path], list[Path]]:
+    """Return all non-skipped files under `root` and unreadable entries."""
     files: list[Path] = []
     unreadable: list[Path] = []
     for path in sorted(root.rglob("*")):
@@ -130,9 +138,57 @@ def candidate_files(root: Path) -> tuple[list[Path], list[Path]]:
         except OSError:
             unreadable.append(path)
             continue
-        if path.suffix.lower() in TEXT_SUFFIXES or path.name in {"LICENSE", "NOTICE"}:
-            files.append(path)
+        files.append(path)
     return files, unreadable
+
+
+def candidate_files(root: Path) -> tuple[list[Path], list[Path]]:
+    """Return the text files to scan and the entries that could not be read."""
+    all_files, unreadable = _all_entries(root)
+    files = [
+        path
+        for path in all_files
+        if path.suffix.lower() in TEXT_SUFFIXES or path.name in {"LICENSE", "NOTICE"}
+    ]
+    return files, unreadable
+
+
+def _tracked_paths(root: Path) -> list[Path]:
+    """Return git-tracked paths when `root` is a git worktree."""
+    if not (root / ".git").exists():
+        return []
+    result = subprocess.run(
+        ["git", "ls-files", "-z"],
+        cwd=root,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return []
+    entries = [
+        item.decode("utf-8", errors="surrogateescape")
+        for item in result.stdout.split(b"\0")
+        if item
+    ]
+    return [root / entry for entry in entries]
+
+
+def scan_paths(root: Path) -> list[tuple[Path, int, str, str]]:
+    """Check every file path (and git-tracked path) against `FORBIDDEN_PATHS`."""
+    all_files, _ = _all_entries(root)
+    seen: set[Path] = set()
+    ordered: list[Path] = []
+    for path in (*all_files, *_tracked_paths(root)):
+        if path not in seen:
+            seen.add(path)
+            ordered.append(path)
+    findings: list[tuple[Path, int, str, str]] = []
+    for path in ordered:
+        rel = path.relative_to(root).as_posix()
+        for rule, pattern in FORBIDDEN_PATHS.items():
+            if pattern.search(rel):
+                findings.append((path, 0, rule, rel))
+    return findings
 
 
 def scan(
@@ -140,7 +196,7 @@ def scan(
 ) -> list[tuple[Path, int, str, str]]:
     """Return every (file, line, rule, line text) that breaks a rule."""
     rules = {**FORBIDDEN, **(value_rules or {})}
-    findings: list[tuple[Path, int, str, str]] = []
+    findings: list[tuple[Path, int, str, str]] = list(scan_paths(root))
     files, _ = candidate_files(root)
     for path in files:
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -169,7 +225,7 @@ def main() -> int:
         return 1
     print(
         f"public boundary check passed: {len(files)} files scanned, "
-        f"{len(FORBIDDEN) + len(value_rules)} rules"
+        f"{len(FORBIDDEN) + len(FORBIDDEN_PATHS) + len(value_rules)} rules"
     )
     return 0
 

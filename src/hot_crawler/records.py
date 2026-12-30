@@ -140,8 +140,12 @@ def build_rows(
         url = pick(record, prepared.url)
         source_at = normalize_date(pick(record, prepared.date))
         created = captured if job.date == "now" else source_at
+        timestamp_inferred = False
         if not created:
-            created = normalize_date(pick(record, prepared.date_hint))
+            hinted = normalize_date(pick(record, prepared.date_hint))
+            if hinted:
+                created = hinted
+                timestamp_inferred = True
         close = pick_number(record, prepared.close)
         raw_volume = pick(record, prepared.volume)
         volume = parse_number(raw_volume)
@@ -156,12 +160,16 @@ def build_rows(
                 continue
             key = source_at[:10]
             created = source_at
+            timestamp_inferred = False
             title = title or key
         else:
             if job.date != "now" and not created and job.date_in_url:
                 match = DATE_IN_URL.search(url)
                 if match:
-                    created = normalize_date("-".join(match.groups()))[:10]
+                    inferred_date = normalize_date("-".join(match.groups()))[:10]
+                    if inferred_date:
+                        created = inferred_date
+                        timestamp_inferred = True
             if not title and not text:
                 continue
             parts = _key_parts(record, job, source_at)
@@ -205,6 +213,7 @@ def build_rows(
                 "change": pick(record, prepared.change),
                 "kind": job.kind,
                 "source_at": source_at or None,
+                "timestamp_inferred": timestamp_inferred,
                 **legacy,
             }
         )
