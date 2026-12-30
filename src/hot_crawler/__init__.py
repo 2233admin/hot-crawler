@@ -11,6 +11,12 @@ handling, so this package never needs to know how a site works.
 """
 
 from .body_store import BodyCorruptError, BodyStore, OfflineMissError
+from .governance import (
+    CoverageLedger,
+    GateFinding,
+    PublicationGateReport,
+    evaluate_publication_gate,
+)
 from .grants import GrantDeniedError, GrantPolicy, JobNeeds, check_job_grants
 from .jobs import Job, JobConfigError, load_job_layers, load_jobs, write_jobs
 from .projection import (
@@ -39,6 +45,9 @@ __all__ = [
     "BY_DATE_INDEX",
     "BodyCorruptError",
     "BodyStore",
+    "CoverageLedger",
+    "GateFinding",
+    "PublicationGateReport",
     "EpochFence",
     "GrantDeniedError",
     "GrantPolicy",
@@ -61,6 +70,7 @@ __all__ = [
     "StaleTransitionError",
     "TelemetrySink",
     "check_job_grants",
+    "evaluate_publication_gate",
     "list_projected_boards",
     "load_job_layers",
     "load_jobs",

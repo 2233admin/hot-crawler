@@ -15,13 +15,20 @@ import subprocess
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+import json
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from threading import Semaphore
+from threading import Lock, Semaphore
 from typing import Any
 
 from .body_store import BodyStore
+from .governance import (
+    CoverageLedger,
+    PublicationGateReport,
+    VALID_GATE_MODES,
+    evaluate_publication_gate,
+)
 from .grants import GrantDeniedError, GrantPolicy, check_job_grants
 from .jobs import Job
 from .payload import extract_records
@@ -39,6 +46,9 @@ from .transport import OpenCliRunner
 KeywordState = str  # "success" | "empty" | "failed"
 OnRecordsCallback = Callable[
     [Job, str, list[dict] | None, list[str], Exception | None], None
+]
+OnGovernanceCallback = Callable[
+    [Job, "JobResult", PublicationGateReport | None], None
 ]
 
 
@@ -79,6 +89,8 @@ class JobResult:
     outcomes: list[KeywordOutcome] = field(default_factory=list)
     body_sha256: str | None = None
     from_cache: bool = False
+    gate_report: PublicationGateReport | None = None
+    quarantined: bool = False
 
     @property
     def rows(self) -> int:
@@ -141,6 +153,10 @@ class JobResult:
             payload["body_sha256"] = self.body_sha256
         if self.from_cache:
             payload["from_cache"] = True
+        if self.gate_report is not None:
+            payload["gate"] = asdict(self.gate_report)
+        if self.quarantined:
+            payload["quarantined"] = True
         return payload
 
 
@@ -162,10 +178,20 @@ class Runner:
         epoch_fence: EpochFence | None = None,
         store: Path | str | None = None,
         jobs: list[Job] | dict[str, Job] | None = None,
+        governance_root: Path | str | None = None,
+        gate_mode: str = "off",
+        coverage_ledger: CoverageLedger | None = None,
+        confirmation_window: int = 3,
+        on_governance: OnGovernanceCallback | None = None,
     ) -> None:
         if seats < 1 or keyword_workers < 1 or job_workers < 1:
             raise ValueError(
                 "seats, keyword_workers and job_workers must be at least 1"
+            )
+        norm_gate_mode = gate_mode.strip().lower()
+        if norm_gate_mode not in VALID_GATE_MODES:
+            raise ValueError(
+                f"invalid gate_mode {gate_mode!r}; expected one of {sorted(VALID_GATE_MODES)}"
             )
         self.transport = transport or OpenCliRunner()
         self.seats = seats
@@ -185,6 +211,14 @@ class Runner:
             self._jobs = {job.id: job for job in jobs}
         else:
             self._jobs = {}
+        self.governance_root = (
+            Path(governance_root) if governance_root is not None else None
+        )
+        self.gate_mode = norm_gate_mode
+        self.coverage_ledger = coverage_ledger
+        self.confirmation_window = max(1, int(confirmation_window))
+        self.on_governance = on_governance
+        self._ledger_lock = Lock()
         self._seats = Semaphore(seats)
 
     def _emit(self, event: str, **fields: Any) -> None:
@@ -299,6 +333,122 @@ class Runner:
             parse_ms=parse_ms,
         )
 
+    def _governance_root(self, resolved_store: Path) -> Path:
+        if self.governance_root is not None:
+            return self.governance_root
+        if self.coverage_ledger is not None:
+            return self.coverage_ledger.root
+        return resolved_store
+
+    def _record_ledger_outcomes(
+        self,
+        job: Job,
+        outcomes: list[KeywordOutcome],
+        resolved_store: Path,
+        *,
+        quarantined_detail: str | None = None,
+    ) -> None:
+        if (
+            self.coverage_ledger is None
+            and self.governance_root is None
+            and self.gate_mode == "off"
+        ):
+            return
+        gov_root = self._governance_root(resolved_store)
+
+        def _write(ledger: CoverageLedger) -> None:
+            for outcome in outcomes:
+                unit_key = f"{job.id}:{outcome.keyword}" if outcome.keyword else job.id
+                if quarantined_detail is not None:
+                    ledger.record_attempt(
+                        job.board,
+                        unit_key,
+                        "error",
+                        observed_rows=outcome.row_count,
+                        expected_rows=outcome.records or None,
+                        source=f"hot-crawler:{job.id}",
+                        detail=quarantined_detail,
+                        confirmation_window=self.confirmation_window,
+                    )
+                elif outcome.state == "failed":
+                    ledger.record_attempt(
+                        job.board,
+                        unit_key,
+                        "error",
+                        observed_rows=0,
+                        expected_rows=outcome.records or None,
+                        source=f"hot-crawler:{job.id}",
+                        detail=outcome.error,
+                        confirmation_window=self.confirmation_window,
+                    )
+                elif outcome.state == "empty":
+                    ledger.record_attempt(
+                        job.board,
+                        unit_key,
+                        "empty",
+                        observed_rows=0,
+                        source=f"hot-crawler:{job.id}",
+                        detail="empty_outcome",
+                        confirmation_window=self.confirmation_window,
+                    )
+                elif outcome.rejected > 0:
+                    ledger.record_attempt(
+                        job.board,
+                        unit_key,
+                        "partial",
+                        observed_rows=outcome.row_count,
+                        expected_rows=outcome.records,
+                        source=f"hot-crawler:{job.id}",
+                        detail=f"rejected={outcome.rejected}",
+                        confirmation_window=self.confirmation_window,
+                    )
+                else:
+                    ledger.record_attempt(
+                        job.board,
+                        unit_key,
+                        "ok",
+                        observed_rows=outcome.row_count,
+                        expected_rows=outcome.records or outcome.row_count,
+                        source=f"hot-crawler:{job.id}",
+                        confirmation_window=self.confirmation_window,
+                    )
+
+        with self._ledger_lock:
+            if self.coverage_ledger is not None:
+                _write(self.coverage_ledger)
+            else:
+                with CoverageLedger(gov_root) as ledger:
+                    _write(ledger)
+
+    def _evaluate_gate(
+        self,
+        job: Job,
+        rows: list[dict],
+        resolved_store: Path,
+    ) -> PublicationGateReport | None:
+        if self.gate_mode == "off":
+            return None
+        gov_root = self._governance_root(resolved_store)
+        report = evaluate_publication_gate(
+            job.board,
+            rows,
+            lake_root=gov_root,
+            mode=self.gate_mode,
+        )
+        self._emit(
+            "governance_gate_evaluated",
+            job_id=job.id,
+            board=job.board,
+            mode=report.mode,
+            verdict=report.verdict,
+            action=report.action,
+            rows_audited=report.rows_audited,
+            contradiction_count=report.contradiction_count,
+            coverage_only_count=report.coverage_only_count,
+            quarantine_dir=report.quarantine_dir,
+        )
+        return report
+
     def _commit_projection(
         self,
         job: Job,
@@ -402,27 +552,59 @@ class Runner:
         body_hashes = [o.body_sha256 for o in outcomes if o.body_sha256]
         job_body_sha256 = body_hashes[-1] if body_hashes else None
 
-        t_store = time.perf_counter()
-        target = save_rows(rows, job.board, resolved_store)
-        store_ms = round((time.perf_counter() - t_store) * 1000.0, 3)
+        gate_report = self._evaluate_gate(job, rows, resolved_store)
+        quarantined = bool(
+            gate_report is not None and gate_report.action == "blocked_quarantined"
+        )
 
+        store_ms = 0.0
         project_ms = 0.0
-        if rows and target.exists():
-            t_proj = time.perf_counter()
-            self._commit_projection(
+        if quarantined:
+            if gate_report is not None and gate_report.quarantine_dir:
+                qrows_path = Path(gate_report.quarantine_dir) / "quarantined_rows.jsonl"
+                qrows_path.write_text(
+                    "".join(
+                        json.dumps(r, ensure_ascii=False, default=str) + "\n"
+                        for r in rows
+                    ),
+                    encoding="utf-8",
+                )
+            self._record_ledger_outcomes(
                 job,
+                outcomes,
                 resolved_store,
-                target,
-                body_sha256=job_body_sha256,
+                quarantined_detail=(
+                    f"publication_gate_blocked:{gate_report.quarantine_dir}"
+                    if gate_report is not None
+                    else "publication_gate_blocked"
+                ),
             )
-            project_ms = round((time.perf_counter() - t_proj) * 1000.0, 3)
+        else:
+            t_store = time.perf_counter()
+            target = save_rows(rows, job.board, resolved_store)
+            store_ms = round((time.perf_counter() - t_store) * 1000.0, 3)
+
+            if rows and target.exists():
+                t_proj = time.perf_counter()
+                self._commit_projection(
+                    job,
+                    resolved_store,
+                    target,
+                    body_sha256=job_body_sha256,
+                )
+                project_ms = round((time.perf_counter() - t_proj) * 1000.0, 3)
+            self._record_ledger_outcomes(job, outcomes, resolved_store)
 
         result = JobResult(
             id=job.id,
             board=job.board,
             outcomes=outcomes,
             body_sha256=job_body_sha256,
+            gate_report=gate_report,
+            quarantined=quarantined,
         )
+        if self.on_governance is not None:
+            self.on_governance(job, result, gate_report)
         self._emit(
             "job_completed",
             job_id=job.id,
@@ -430,6 +612,7 @@ class Runner:
             status=result.status,
             rows=result.rows,
             body_sha256=job_body_sha256,
+            quarantined=quarantined,
             grant_ms=grant_ms,
             fetch_ms=round(sum(o.fetch_ms for o in outcomes), 3),
             body_store_ms=round(sum(o.body_store_ms for o in outcomes), 3),
