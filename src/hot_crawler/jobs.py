@@ -13,6 +13,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from .grants import JobNeeds
+
 JobKind = Literal["market", "post", "snapshot"]
 Market = Literal["china", "global", "unscoped"]
 
@@ -44,6 +46,7 @@ class Job:
     kind: JobKind = "snapshot"
     market: Market = "unscoped"
     timezone: str = ""
+    needs: JobNeeds = field(default_factory=JobNeeds)
 
     def __post_init__(self) -> None:
         if not self.id:
@@ -76,11 +79,21 @@ class Job:
             )
         if not isinstance(self.timezone, str):
             raise JobConfigError(f"{self.id}: timezone must be a string")
-        if self.timezone and not TIMEZONE_PATTERN.fullmatch(self.timezone):
+        if self.timezone and (not TIMEZONE_PATTERN.fullmatch(self.timezone) or self.timezone == "-00:00"):
             raise JobConfigError(
                 f"{self.id}: invalid timezone {self.timezone!r}; "
                 "use 'Z' or '+HH:MM'/'-HH:MM'"
             )
+        try:
+            normalized_needs = JobNeeds.from_mapping(self.needs)
+        except ValueError as exc:
+            raise JobConfigError(f"{self.id}: {exc}") from exc
+        object.__setattr__(self, "needs", normalized_needs)
+
+    @property
+    def command(self) -> list[str]:
+        """Alias for `argv` used by capability grant checks."""
+        return self.argv
 
     @property
     def uses_keywords(self) -> bool:
@@ -95,6 +108,7 @@ def _job_from_mapping(item: dict, index: int) -> Job:
         raise JobConfigError(f"job #{index}: id must be a string")
     raw_timezone = item.get("timezone", "")
     try:
+        needs = JobNeeds.from_mapping(item.get("needs"))
         return Job(
             id=identifier,
             argv=list(item["argv"]),
@@ -109,6 +123,7 @@ def _job_from_mapping(item: dict, index: int) -> Job:
             kind=item.get("kind", "snapshot"),
             market=item.get("market", "unscoped"),
             timezone="" if raw_timezone is None else raw_timezone,
+            needs=needs,
         )
     except KeyError as exc:
         raise JobConfigError(
@@ -158,19 +173,22 @@ def load_job_layers(*paths: Path) -> list[Job]:
     return composed
 
 
+def _serialize_job(job: Job) -> dict:
+    raw = asdict(job)
+    raw.pop("needs", None)
+    data = {
+        key: value
+        for key, value in raw.items()
+        if value not in (None, [], {}, "") or key in {"id", "argv", "board"}
+    }
+    if not job.needs.is_default:
+        data["needs"] = job.needs.to_dict()
+    return data
+
+
 def write_jobs(jobs: list[Job], path: Path) -> None:
     """Write the job definitions back."""
-    payload = {
-        "jobs": [
-            {
-                key: value
-                for key, value in asdict(job).items()
-                if value not in (None, [], {}, "")
-                or key in {"id", "argv", "board"}
-            }
-            for job in jobs
-        ]
-    }
+    payload = {"jobs": [_serialize_job(job) for job in jobs]}
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
     temporary.write_text(

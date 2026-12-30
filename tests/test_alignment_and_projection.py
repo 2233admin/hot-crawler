@@ -514,7 +514,7 @@ def test_projection_meta_atomic_write_and_read_only_listing(tmp_path, monkeypatc
     assert not list(board_dir.glob("*.tmp"))
 
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    expected_keys = {
+    compat_v1_keys = {
         "schema_version",
         "board",
         "job_id",
@@ -528,8 +528,27 @@ def test_projection_meta_atomic_write_and_read_only_listing(tmp_path, monkeypatc
         "rows_parquet_sha256",
         "updated_at",
     }
-    assert set(meta.keys()) == expected_keys
-    assert meta["schema_version"] == SCHEMA_VERSION == "hot-board/1"
+    phase2_keys = {
+        "compat_version",
+        "parquet_file",
+        "parquet_sha256",
+        "parquet_bytes",
+        "columns",
+        "observed_at_min",
+        "observed_at_max",
+        "created_at_min",
+        "created_at_max",
+        "body_sha256",
+        "listing_mode",
+        "freshness_ttl_s",
+        "invalidation_epoch",
+        "timestamp_inferred_count",
+        "timestamp_inferred_ratio",
+        "projected_files",
+    }
+    assert set(meta.keys()) == (compat_v1_keys | phase2_keys)
+    assert meta["schema_version"] == SCHEMA_VERSION == "hot-board/2"
+    assert meta["compat_version"] == "hot-board/1"
     assert meta["board"] == "cn-sina-rolling"
     assert meta["job_id"] == "sina-roll"
     assert meta["market"] == "china"
@@ -592,7 +611,7 @@ def test_project_board_meta_is_read_only_and_cli_dashboard_expose_it(tmp_path, c
     cli_payload = json.loads(capsys.readouterr().out)
     assert len(cli_payload) == 1
     assert cli_payload[0]["board"] == "custom-board"
-    assert cli_payload[0]["schema_version"] == "hot-board/1"
+    assert cli_payload[0]["schema_version"] == "hot-board/2"
 
     assert main(["--store", str(tmp_path), "boards", "--projected"]) == 0
     table_out = capsys.readouterr().out
